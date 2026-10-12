@@ -1,0 +1,33 @@
+{
+  "_comment": "Which Chrome profile a URL belongs in. First matching rule wins. 'match' is a substring of the URL's host (or of the whole URL for 'url_contains').",
+  "rules": [
+    {
+      "host": "evensfoundation.eu",
+      "profile": "Profile 6"
+    },
+    {
+      "host": "evens.tools",
+      "profile": "Profile 6"
+    },
+    {
+      "url_contains": "github.com/matt-evens",
+      "profile": "Profile 6"
+    },
+    {
+      "url_contains": "authuser=matt.stempeck@evensfoundation.eu",
+      "profile": "Profile 6"
+    },
+    {
+      "url_contains": "authuser=matt@civictech.guide",
+      "profile": "Profile 4"
+    },
+    {
+      "url_contains": "authuser=stempeck@gmail.com",
+      "profile": "Default"
+    },
+    {
+      "url_contains": "authuser=matt@stempeck.com",
+      "profile": "Profile 5"
+    }
+  ]
+}
