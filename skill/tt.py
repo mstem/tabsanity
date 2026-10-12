@@ -307,6 +307,24 @@ def todoist_sync():
         return json.loads(r.read())
 
 
+def project_paths(data=None):
+    """Open projects as {id: "Parent › child"}, plus each one's open task count."""
+    data = data or todoist_sync()
+    live = {p["id"]: p for p in data["projects"] if not p.get("is_archived") and not p.get("is_deleted")}
+    counts = {}
+    for it in data["items"]:
+        if not it.get("checked") and not it.get("is_deleted"):
+            counts[it["project_id"]] = counts.get(it["project_id"], 0) + 1
+
+    def path(pid):
+        p = live[pid]
+        parent = p.get("parent_id")
+        return (path(parent) + " › " if parent in live else "") + p["name"]
+
+    return {pid: {"path": path(pid), "tasks": counts.get(pid, 0), "inbox": bool(p.get("inbox_project"))}
+            for pid, p in live.items()}
+
+
 # ---------------------------------------------------------------- runs
 
 def latest_run():

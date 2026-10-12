@@ -6,7 +6,8 @@ whose id is gone or whose URL has changed since the snapshot.
     act.py close ID [ID ...]                           close specific tabs
     act.py close-window WINDOW_ID                      close every tab in a window
     act.py attach TAB_ID:TASK_ID [...]                 comment the tab's link on a task, then close it
-    act.py new-task TAB_ID [...]                       make an Inbox task holding the link, then close it
+    act.py new-task TAB_ID:PROJECT_ID [...]            make a task holding the link in that project, then close it
+    act.py projects [WORD ...]                         list open projects (id, path, task count) to pick from
     act.py move ID [...] | --bucket wrong_profile      reopen in the right profile, then close the original
 
 All commands take --dry-run and --run PATH (default: the latest snapshot).
@@ -117,21 +118,42 @@ def cmd_attach(run, args):
 
 
 def cmd_new_task(run, args):
+    """Every new task goes into a project. Inbox only when it is named explicitly."""
+    projects = tt.project_paths()
+    inbox = next(pid for pid, p in projects.items() if p["inbox"])
+    pairs = []
+    for p in args.ids:
+        if ":" not in p:
+            raise SystemExit(f"{p}: give TAB_ID:PROJECT_ID (find one with `act.py projects WORD`, or use :inbox)")
+        tab_id, pid = p.split(":", 1)
+        pid = inbox if pid == "inbox" else pid
+        if pid not in projects:
+            raise SystemExit(f"No open project with id {pid}")
+        pairs.append((int(tab_id), pid))
     tabs = {t["tab"]: t for t in run["tabs"]}
-    ok, skipped = still_there([tabs[int(i)] for i in args.ids])
+    ok, skipped = still_there([tabs[i] for i, _ in pairs])
+    project_for = dict(pairs)
     done = []
     for t in ok:
-        if args.dry_run:
-            done.append((t, None))
-            continue
-        task = tt.todoist("POST", "/tasks", {"content": link(t)})
-        tt.close_tabs([(t["window"], t["tab"])])
-        log("new-task", t, task["id"])
-        done.append((t, task["id"]))
-    report("made into Inbox tasks and closed", [t for t, _ in done], skipped, args.dry_run)
-    for t, tid in done:
-        if tid:
-            print(f"    -> https://app.todoist.com/app/task/{tid}")
+        pid = project_for[t["tab"]]
+        task = None
+        if not args.dry_run:
+            task = tt.todoist("POST", "/tasks", {"content": link(t), "project_id": pid})
+            tt.close_tabs([(t["window"], t["tab"])])
+            log("new-task", t, f'{task["id"]} {projects[pid]["path"]}')
+        done.append((t, pid, task))
+    report("made into tasks and closed", [t for t, _, _ in done], skipped, args.dry_run)
+    for t, pid, task in done:
+        where = f"https://app.todoist.com/app/task/{task['id']}" if task else ""
+        print(f'    -> {projects[pid]["path"]}  {where}')
+
+
+def cmd_projects(run, args):
+    words = [w.lower() for w in args.ids]
+    rows = sorted(tt.project_paths().items(), key=lambda kv: kv[1]["path"].lower())
+    for pid, p in rows:
+        if all(w in p["path"].lower() for w in words):
+            print(f'{pid}  {p["path"]}  ({p["tasks"]} open)')
 
 
 def window_profiles():
@@ -182,7 +204,7 @@ def cmd_move(run, args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("command", choices=["close", "close-window", "attach", "new-task", "move"])
+    ap.add_argument("command", choices=["close", "close-window", "attach", "new-task", "move", "projects"])
     ap.add_argument("ids", nargs="*")
     ap.add_argument("--bucket")
     ap.add_argument("--except", dest="exclude", nargs="*", type=int, default=[])
@@ -193,11 +215,11 @@ def main():
         args.ids = [int(i) for i in args.ids]
         if not args.ids and not args.bucket:
             raise SystemExit("Give tab ids or --bucket")
-    elif not args.ids:
+    elif not args.ids and args.command != "projects":
         raise SystemExit("Give ids")
     _, run = tt.load(args.run)
     {"close": cmd_close, "close-window": cmd_close_window, "attach": cmd_attach,
-     "new-task": cmd_new_task, "move": cmd_move}[args.command](run, args)
+     "new-task": cmd_new_task, "move": cmd_move, "projects": cmd_projects}[args.command](run, args)
 
 
 if __name__ == "__main__":

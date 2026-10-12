@@ -30,7 +30,7 @@ How it knows the profile: Chrome's AppleScript has no profile property, but the 
    - `searches`, `dead_local`, `auth`, `browser`: cheap closes. These can be offered together in one question if each is listed with its own count and examples.
    - `wrong_profile`: `act.py move --bucket wrong_profile`. It opens the URL in the right profile, waits until the session file confirms the new tab landed there, and only then closes the original. If it cannot confirm, it leaves the original open and says so. Rules are in `profiles.json`; add a rule when he says a domain belongs elsewhere.
    - `todoist_maybe`: see below.
-   - `todo_candidates`: checkouts, forms and "finish setting up" pages. Offer `act.py new-task ID ...`, which makes an Inbox task holding the link and closes the tab.
+   - `todo_candidates`: checkouts, forms and "finish setting up" pages. Offer to make each one a task in the right project (see "Picking a project" below), then `act.py new-task TAB_ID:PROJECT_ID ...` creates it and closes the tab.
    - Whole windows: triage lists any window where every tab is in a close bucket. Offer `act.py close-window WINDOW_ID`.
    - `stale` (`--bucket stale`): unbucketed tabs not viewed in 30+ days. Show them as a list he picks from. Age alone is never a reason to close.
 
@@ -46,6 +46,15 @@ The script only proposes pairings from shared rare words, and most of them are w
 - On a yes: `act.py attach TAB_ID:TASK_ID ...` posts the link as a comment on the task ("Was open as a tab: [title](url)") and closes the tab.
 
 If there are more than ~60 candidates, hand the judging to a subagent with the `--bucket todoist_maybe` output and these criteria, and present only what it keeps.
+
+## Picking a project
+
+Every new task goes into the project it belongs to, never into Inbox by default. A seats.aero checkout belongs in travel, a tax form in the tax project, an Evens doc in an Evens project.
+
+1. List candidates: `act.py projects WORD` (substring match on the full path, e.g. `act.py projects trav`). With no word it lists all ~220.
+2. Pick the project whose existing tasks look like this tab. When two names fit, prefer the one with real tasks in it: "Life › travel" has 59 open tasks, while "trips" has one unrelated task.
+3. Show the choice in the confirmation as its full path ("Life › travel"), next to the tab title and URL, so he can redirect it before anything is written.
+4. Use `TAB_ID:inbox` only when he says Inbox or nothing fits, and say that nothing fit.
 
 ## Safety
 
