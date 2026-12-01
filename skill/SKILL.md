@@ -41,6 +41,7 @@ How it knows the profile: Chrome's AppleScript has no profile property, but the 
    python3 SKILL_DIR/browsers.py list
    ```
    - Orphans, whose launcher has exited: show each with its profile folder, start time, last page load and the URL it opened on, then ask once for the whole group. `browsers.py quit --orphans`.
+   - No running owner and no automation flags: these may be browsers the user opened from the Dock, so ask about each one separately, with the same details. `browsers.py quit PID`.
    - Browsers owned by a running process, usually another Claude Code session: ask about **each one separately**. Show the owning project folder, how it was launched, when it started and its last page load, and say that quitting it loses the pages that session has open; a Playwright MCP session opens a fresh browser with the same logins on its next browser call. Never offer the one marked `(this session)` unless the user brings it up. `browsers.py quit PID` for each yes.
    - quit sends SIGTERM and never force-kills; report any browser that did not exit. A quit cannot be undone, so say so in the question.
 

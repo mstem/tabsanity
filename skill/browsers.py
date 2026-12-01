@@ -7,9 +7,10 @@ Chrome, the one using the default profile folder, is never listed or touched.
     browsers.py quit PID [PID ...]   quit these browsers
     browsers.py quit --orphans       quit every browser whose launcher has exited
 
-An orphan is a browser whose launching process has exited (its parent is now launchd).
-Every other browser still has a live owner, usually a Claude Code session through an MCP
-server, and is quit only by PID.
+An orphan is a browser whose launching process has exited (its parent is now launchd) and whose
+command line shows a tool drove it (remote debugging, --enable-automation, a Playwright or temp
+profile). A browser with no owner and no such flags may be one the user opened, and like every
+browser with a live owner it is quit only by PID.
 
 quit re-checks each PID is still the same browser, sends SIGTERM (Chrome shuts down cleanly
 on it) and waits. It never force-kills: a browser that does not exit is reported and left
@@ -34,7 +35,8 @@ BROWSER_BINARIES = ("/Contents/MacOS/Google Chrome for Testing", "/Contents/MacO
 def processes():
     """{pid: {"ppid", "started", "command"}} for every process."""
     out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,lstart=,command="],
-                         capture_output=True, text=True, check=True).stdout
+                         capture_output=True, text=True, check=True,
+                         env={**os.environ, "LC_ALL": "C"}).stdout
     procs = {}
     for line in out.splitlines():
         parts = line.split(None, 7)
@@ -79,6 +81,19 @@ def is_automation_browser(command):
     return True
 
 
+AUTOMATION_FLAGS = ("--remote-debugging-pipe", "--remote-debugging-port", "--enable-automation", "--headless")
+AUTOMATION_DIRS = ("ms-playwright", "chrome-devtools-mcp", "puppeteer", "/tmp/", "/private/var/folders/")
+
+
+def automation_signs(command, udd):
+    """True when the command line shows a tool drove this browser. A Chromium or second-profile
+    Chrome the user opened from the Dock also has launchd as its parent, so a parent of 1 alone
+    does not make a browser an orphan."""
+    if any(f in command for f in AUTOMATION_FLAGS):
+        return True
+    return bool(udd) and any(d in udd for d in AUTOMATION_DIRS)
+
+
 def _cwd(pid):
     out = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
                          capture_output=True, text=True).stdout
@@ -110,10 +125,17 @@ def last_page_load(udd):
     return datetime.fromtimestamp(max(times)) if times else None
 
 
+def _is_claude(command):
+    words = command.split()
+    return (os.path.basename(words[0]) == "claude"
+            or (len(words) > 1 and os.path.basename(words[1]) == "claude")
+            or "@anthropic-ai/claude-code" in command)
+
+
 def _claude_ancestor(procs, pid):
     """The nearest Claude Code process at or above pid, or None."""
     while pid in procs and pid > 1:
-        if _name(procs[pid]["command"]) == "claude":
+        if _is_claude(procs[pid]["command"]):
             return pid
         pid = procs[pid]["ppid"]
     return None
@@ -130,11 +152,14 @@ def browsers(procs=None):
     for pid, p in procs.items():
         if not is_automation_browser(p["command"]):
             continue
-        b = {"pid": pid, "started": p["started"], "user_data_dir": _arg(p["command"], "--user-data-dir"),
-             "app": _binary(p["command"]).rsplit("/", 1)[1], "orphan": p["ppid"] == 1,
+        udd = _arg(p["command"], "--user-data-dir")
+        unowned = p["ppid"] == 1
+        b = {"pid": pid, "started": p["started"], "user_data_dir": udd,
+             "app": _binary(p["command"]).rsplit("/", 1)[1],
+             "orphan": unowned and automation_signs(p["command"], udd), "unowned": unowned,
              "launcher": None, "owner_pid": None, "owner": None, "owner_cwd": None, "this_session": False}
         b["url"] = next((w for w in p["command"].split()[1:] if w.startswith(("http://", "https://"))), None)
-        if not b["orphan"]:
+        if not unowned:
             b["launcher"] = _launcher(procs[p["ppid"]]["command"]) if p["ppid"] in procs else None
             session = _claude_ancestor(procs, p["ppid"])
             owner = session or p["ppid"]
@@ -144,7 +169,7 @@ def browsers(procs=None):
             b["this_session"] = owner == me
         b["last_page_load"] = last_page_load(b["user_data_dir"]) if b["user_data_dir"] else None
         found.append(b)
-    found.sort(key=lambda b: (not b["orphan"], b["started"]))
+    found.sort(key=lambda b: (not b["orphan"], not b["unowned"], b["started"]))
     return found
 
 
@@ -158,19 +183,26 @@ def cmd_list(args):
         print("No automation browsers running.")
         return
     orphans = [b for b in found if b["orphan"]]
-    owned = [b for b in found if not b["orphan"]]
-    print(f"orphans (launcher has exited): {len(orphans)}")
-    for b in orphans:
-        print(f'  PID {b["pid"]}  {b["app"]}  started {_fmt(b["started"])}  last page load {_fmt(b["last_page_load"])}')
-        print(f'    profile: {b["user_data_dir"] or "(temporary)"}')
-        if b["url"]:
-            print(f'    opened on: {b["url"][:120]}')
+    loose = [b for b in found if b["unowned"] and not b["orphan"]]
+    owned = [b for b in found if not b["unowned"]]
+    for label, group in (("orphans (automation launcher has exited)", orphans),
+                         ("no running owner and no automation flags (may be one the user opened)", loose)):
+        _print_unowned(label, group)
     print(f"owned by a running process: {len(owned)}")
     for b in owned:
         mark = "  (this session)" if b["this_session"] else ""
         print(f'  PID {b["pid"]}  {b["app"]}  started {_fmt(b["started"])}  last page load {_fmt(b["last_page_load"])}{mark}')
         print(f'    owner: {b["owner"]} (PID {b["owner_pid"]}) in {b["owner_cwd"] or "unknown folder"}, via {b["launcher"]}')
         print(f'    profile: {b["user_data_dir"] or "(temporary)"}')
+
+
+def _print_unowned(label, group):
+    print(f"{label}: {len(group)}")
+    for b in group:
+        print(f'  PID {b["pid"]}  {b["app"]}  started {_fmt(b["started"])}  last page load {_fmt(b["last_page_load"])}')
+        print(f'    profile: {b["user_data_dir"] or "(temporary)"}')
+        if b["url"]:
+            print(f'    opened on: {b["url"][:120]}')
 
 
 def log(b, extra):
@@ -184,8 +216,8 @@ def _alive(pid):
     try:
         os.kill(pid, 0)
         return True
-    except ProcessLookupError:
-        return False
+    except (ProcessLookupError, PermissionError):
+        return False  # gone, or the PID now belongs to someone else's process
 
 
 def cmd_quit(args):
@@ -217,7 +249,8 @@ def cmd_quit(args):
         if _alive(b["pid"]):
             stuck.append(b)
         else:
-            log(b, "orphan" if b["orphan"] else f'owner {b["owner_cwd"] or b["owner_pid"]}')
+            log(b, "orphan" if b["orphan"] else "no owner" if b["unowned"]
+                else f'owner {b["owner_cwd"] or b["owner_pid"]}')
             done.append(b)
     print(f"{word}: {len(done)}")
     for b in done:
