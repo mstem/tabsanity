@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Find and quit automation Chrome instances: Chrome for Testing, Chromium, or Google Chrome
+started with its own --user-data-dir (Playwright, chrome-devtools-mcp, scripts). The user's own
+Chrome, the one using the default profile folder, is never listed or touched.
+
+    browsers.py list                 every automation browser, orphans first
+    browsers.py quit PID [PID ...]   quit these browsers
+    browsers.py quit --orphans       quit every browser whose launcher has exited
+
+An orphan is a browser whose launching process has exited (its parent is now launchd).
+Every other browser still has a live owner, usually a Claude Code session through an MCP
+server, and is quit only by PID.
+
+quit re-checks each PID is still the same browser, sends SIGTERM (Chrome shuts down cleanly
+on it) and waits. It never force-kills: a browser that does not exit is reported and left
+running. Each quit is appended to runs/actions.log. Both commands take --dry-run.
+"""
+
+import argparse
+import os
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+import tt
+
+BROWSER_BINARIES = ("/Contents/MacOS/Google Chrome for Testing", "/Contents/MacOS/Chromium",
+                    "/Contents/MacOS/Google Chrome")
+
+
+def processes():
+    """{pid: {"ppid", "started", "command"}} for every process."""
+    out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,lstart=,command="],
+                         capture_output=True, text=True, check=True).stdout
+    procs = {}
+    for line in out.splitlines():
+        parts = line.split(None, 7)
+        if len(parts) < 8:
+            continue
+        pid, ppid = int(parts[0]), int(parts[1])
+        started = datetime.strptime(" ".join(parts[2:7]), "%a %b %d %H:%M:%S %Y")
+        procs[pid] = {"ppid": ppid, "started": started, "command": parts[7]}
+    return procs
+
+
+def _arg(command, flag):
+    """A flag's value from a ps command line. ps doesn't quote arguments, so a value with a
+    space runs until the next flag or URL."""
+    i = command.find(" " + flag + "=")
+    if i == -1:
+        return None
+    rest = command[i + len(flag) + 2:]
+    ends = [j for j in (rest.find(" --"), rest.find(" http://"), rest.find(" https://")) if j != -1]
+    return rest[:min(ends)] if ends else rest
+
+
+def _binary(command):
+    for b in BROWSER_BINARIES:
+        i = command.find(b)
+        if i != -1 and (len(command) == i + len(b) or command[i + len(b)] == " "):
+            return b
+    return None
+
+
+def is_automation_browser(command):
+    if "--type=" in command:
+        return False  # helper process, not the browser itself
+    b = _binary(command)
+    if not b:
+        return False
+    if b == "/Contents/MacOS/Google Chrome":
+        udd = _arg(command, "--user-data-dir")
+        if not udd or not Path(udd).expanduser().is_dir():
+            return False  # unparseable: treat it as the user's own Chrome
+        return Path(udd).expanduser().resolve() != tt.CHROME_DIR.resolve()
+    return True
+
+
+def _cwd(pid):
+    out = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
+                         capture_output=True, text=True).stdout
+    return next((ln[1:] for ln in out.splitlines() if ln.startswith("n")), None)
+
+
+def _name(command):
+    return os.path.basename(command.split()[0])
+
+
+def _launcher(command):
+    """A short readable name for the process that started the browser."""
+    for word in ("playwright-mcp", "chrome-devtools-mcp", "@playwright/mcp", "puppeteer"):
+        if word in command:
+            return word
+    words = command.split()
+    script = next((w for w in words[1:] if w.endswith((".py", ".js", ".mjs", ".sh"))), None)
+    return os.path.basename(script) if script else _name(command)
+
+
+def last_page_load(udd):
+    """When the browser last loaded a page: Chrome writes History on every navigation.
+    Caches and Preferences are rewritten constantly, so they say nothing about use."""
+    times = []
+    for f in ("Default/History", "Default/History-journal"):
+        p = Path(udd) / f
+        if p.exists():
+            times.append(p.stat().st_mtime)
+    return datetime.fromtimestamp(max(times)) if times else None
+
+
+def _claude_ancestor(procs, pid):
+    """The nearest Claude Code process at or above pid, or None."""
+    while pid in procs and pid > 1:
+        if _name(procs[pid]["command"]) == "claude":
+            return pid
+        pid = procs[pid]["ppid"]
+    return None
+
+
+def own_claude_pid(procs):
+    return _claude_ancestor(procs, os.getpid())
+
+
+def browsers(procs=None):
+    procs = procs or processes()
+    me = own_claude_pid(procs)
+    found = []
+    for pid, p in procs.items():
+        if not is_automation_browser(p["command"]):
+            continue
+        b = {"pid": pid, "started": p["started"], "user_data_dir": _arg(p["command"], "--user-data-dir"),
+             "app": _binary(p["command"]).rsplit("/", 1)[1], "orphan": p["ppid"] == 1,
+             "launcher": None, "owner_pid": None, "owner": None, "owner_cwd": None, "this_session": False}
+        b["url"] = next((w for w in p["command"].split()[1:] if w.startswith(("http://", "https://"))), None)
+        if not b["orphan"]:
+            b["launcher"] = _launcher(procs[p["ppid"]]["command"]) if p["ppid"] in procs else None
+            session = _claude_ancestor(procs, p["ppid"])
+            owner = session or p["ppid"]
+            b["owner_pid"] = owner
+            b["owner"] = "Claude Code session" if session else b["launcher"]
+            b["owner_cwd"] = _cwd(owner)
+            b["this_session"] = owner == me
+        b["last_page_load"] = last_page_load(b["user_data_dir"]) if b["user_data_dir"] else None
+        found.append(b)
+    found.sort(key=lambda b: (not b["orphan"], b["started"]))
+    return found
+
+
+def _fmt(dt):
+    return dt.strftime("%Y-%m-%d %H:%M") if dt else "unknown"
+
+
+def cmd_list(args):
+    found = browsers()
+    if not found:
+        print("No automation browsers running.")
+        return
+    orphans = [b for b in found if b["orphan"]]
+    owned = [b for b in found if not b["orphan"]]
+    print(f"orphans (launcher has exited): {len(orphans)}")
+    for b in orphans:
+        print(f'  PID {b["pid"]}  {b["app"]}  started {_fmt(b["started"])}  last page load {_fmt(b["last_page_load"])}')
+        print(f'    profile: {b["user_data_dir"] or "(temporary)"}')
+        if b["url"]:
+            print(f'    opened on: {b["url"][:120]}')
+    print(f"owned by a running process: {len(owned)}")
+    for b in owned:
+        mark = "  (this session)" if b["this_session"] else ""
+        print(f'  PID {b["pid"]}  {b["app"]}  started {_fmt(b["started"])}  last page load {_fmt(b["last_page_load"])}{mark}')
+        print(f'    owner: {b["owner"]} (PID {b["owner_pid"]}) in {b["owner_cwd"] or "unknown folder"}, via {b["launcher"]}')
+        print(f'    profile: {b["user_data_dir"] or "(temporary)"}')
+
+
+def log(b, extra):
+    tt.RUNS.mkdir(exist_ok=True)
+    with (tt.RUNS / "actions.log").open("a") as fh:
+        fh.write(f'{datetime.now():%Y-%m-%d %H:%M:%S}\tquit-browser\t{b["app"]}\t'
+                 f'{b["user_data_dir"] or ""}\t{extra}\n')
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def cmd_quit(args):
+    found = {b["pid"]: b for b in browsers()}
+    if args.orphans:
+        targets = [b for b in found.values() if b["orphan"]]
+    else:
+        missing = [p for p in args.pids if p not in found]
+        for p in missing:
+            print(f"  skipped PID {p}: not a running automation browser (already gone, or not one)")
+        targets = [found[p] for p in args.pids if p in found]
+    if not targets:
+        print("Nothing to quit.")
+        return
+    word = "dry run, would quit" if args.dry_run else "quit"
+    done, stuck = [], []
+    for b in targets:
+        if args.dry_run:
+            done.append(b)
+            continue
+        try:
+            os.kill(b["pid"], signal.SIGTERM)
+        except ProcessLookupError:
+            pass  # exited on its own since the listing
+        for _ in range(30):
+            time.sleep(0.5)
+            if not _alive(b["pid"]):
+                break
+        if _alive(b["pid"]):
+            stuck.append(b)
+        else:
+            log(b, "orphan" if b["orphan"] else f'owner {b["owner_cwd"] or b["owner_pid"]}')
+            done.append(b)
+    print(f"{word}: {len(done)}")
+    for b in done:
+        print(f'  PID {b["pid"]}  {b["app"]}  {b["user_data_dir"] or ""}')
+    for b in stuck:
+        print(f'  did not exit within 15 seconds, left running: PID {b["pid"]}  {b["user_data_dir"] or ""}')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("command", choices=["list", "quit"])
+    ap.add_argument("pids", nargs="*", type=int)
+    ap.add_argument("--orphans", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+    if args.command == "quit" and not args.pids and not args.orphans:
+        raise SystemExit("Give PIDs or --orphans")
+    if args.command == "quit" and args.pids and args.orphans:
+        raise SystemExit("Give PIDs or --orphans, not both")
+    {"list": cmd_list, "quit": cmd_quit}[args.command](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
