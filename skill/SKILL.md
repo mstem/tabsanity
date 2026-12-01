@@ -1,6 +1,6 @@
 ---
 name: tabsanity
-description: Cut down the user's open Chrome tabs across all their profiles. Finds duplicate tabs (including the same Google Doc open in two profiles), search pages, dead localhost pages, sign-in leftovers, tabs whose link is already saved in a Todoist task, tabs that belong on an existing Todoist task, and tabs open in the wrong profile, then closes, attaches or moves them one approved bucket at a time. Use when asked to "triage my tabs", "tab triage", "/tabsanity", "tabsanity", "close duplicate tabs", "I have too many tabs", "clean up Chrome", or "which tabs can I close".
+description: Cut down the user's open Chrome tabs across all their profiles. Finds duplicate tabs (including the same Google Doc open in two profiles), search pages, dead localhost pages, sign-in leftovers, tabs whose link is already saved in a Todoist task, tabs that belong on an existing Todoist task, and tabs open in the wrong profile, then closes, attaches or moves them one approved bucket at a time. Also quits leftover automation browsers (Chrome for Testing, Playwright and script Chromes): orphans as one batch, ones another session still owns one at a time. Use when asked to "triage my tabs", "tab triage", "/tabsanity", "tabsanity", "close duplicate tabs", "I have too many tabs", "clean up Chrome", "close testing Chromes", or "which tabs can I close".
 ---
 
 # TabSanity
@@ -36,7 +36,16 @@ How it knows the profile: Chrome's AppleScript has no profile property, but the 
    - Whole windows: triage lists any window where every tab is in a close bucket. Offer `act.py close-window WINDOW_ID`.
    - `stale` (`--bucket stale`): unbucketed tabs not viewed in 30+ days. Show them as a list the user picks from. Age alone is never a reason to close.
 
-4. Finish with before and after counts. Re-run `snapshot.py`; it appends to `runs/history.csv`, so the trend is visible across runs.
+4. Automation browsers. Chrome for Testing, Chromium, and Google Chrome started with its own `--user-data-dir` (Playwright, chrome-devtools-mcp, login scripts) pile up as separate apps outside the user's Chrome. The user's own Chrome is never listed.
+   ```sh
+   python3 SKILL_DIR/browsers.py list
+   ```
+   - Orphans, whose launcher has exited: show each with its profile folder, start time, last page load and the URL it opened on, then ask once for the whole group. `browsers.py quit --orphans`.
+   - No running owner and no automation flags: these may be browsers the user opened from the Dock, so ask about each one separately, with the same details. `browsers.py quit PID`.
+   - Browsers owned by a running process, usually another Claude Code session: ask about **each one separately**. Show the owning project folder, how it was launched, when it started and its last page load, and say that quitting it loses the pages that session has open; a Playwright MCP session opens a fresh browser with the same logins on its next browser call. Never offer the one marked `(this session)` unless the user brings it up. `browsers.py quit PID` for each yes.
+   - quit sends SIGTERM and never force-kills; report any browser that did not exit. A quit cannot be undone, so say so in the question.
+
+5. Finish with before and after counts. Re-run `snapshot.py`; it appends to `runs/history.csv`, so the trend is visible across runs.
 
 ## Judging `todoist_maybe`
 
