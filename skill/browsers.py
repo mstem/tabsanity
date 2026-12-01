@@ -215,9 +215,11 @@ def log(b, extra):
 def _alive(pid):
     try:
         os.kill(pid, 0)
-        return True
     except (ProcessLookupError, PermissionError):
         return False  # gone, or the PID now belongs to someone else's process
+    # An exited browser stays a zombie until its owner reaps it.
+    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+    return bool(stat.strip()) and not stat.strip().startswith("Z")
 
 
 def cmd_quit(args):
