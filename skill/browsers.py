@@ -119,7 +119,7 @@ def last_page_load(udd):
     Caches and Preferences are rewritten constantly, so they say nothing about use."""
     times = []
     for f in ("Default/History", "Default/History-journal"):
-        p = Path(udd) / f
+        p = Path(udd).expanduser() / f
         if p.exists():
             times.append(p.stat().st_mtime)
     return datetime.fromtimestamp(max(times)) if times else None
