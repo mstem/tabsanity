@@ -244,6 +244,9 @@ def cmd_quit(args):
             os.kill(b["pid"], signal.SIGTERM)
         except ProcessLookupError:
             pass  # exited on its own since the listing
+        except PermissionError:
+            print(f'  skipped PID {b["pid"]}: it now belongs to another user\'s process')
+            continue
         for _ in range(30):
             time.sleep(0.5)
             if not _alive(b["pid"]):
