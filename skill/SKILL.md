@@ -25,6 +25,12 @@ How it knows the profile: Chrome's AppleScript has no profile property, but the 
    ```
    This prints every bucket with its count and up to 5 examples. Pull the whole of a bucket with `--bucket NAME`.
 
+   Option: high-memory tabs. Offer it alongside the buckets, and run it whenever the user asks which tabs use the most memory or the Mac is short on memory:
+   ```sh
+   python3 SKILL_DIR/memory.py [--min-mb 100]
+   ```
+   It opens Chrome's Window → Task Manager, filters it to "Tabs & extensions", reads the rows on screen, closes it, and prints the tabs at or above the threshold, biggest first, with tab id, MB, profile, title and URL. Show them as that list: one line per tab with its memory and URL. Task Manager only exposes the rows on screen, so the list covers the biggest tabs, not every tab. Tabs in one Chrome process share a figure and are marked "shared". Pinned and active tabs are listed without an id and never offered. The user picks which to close; close those with `act.py close ID ...`. It brings Chrome to the front for a few seconds and needs Accessibility permission for the terminal.
+
 3. Work the buckets **one per question**, in this order. For each one, show the count and at least 5 real examples (title + URL, the kept copy for duplicates, the task for Todoist ones), say whether it can be undone, then ask yes/no. Never close a bucket the user has not seen. If they want some tabs spared, use `--except ID ...`.
 
    - `duplicates`: `act.py close --bucket duplicates`. The kept copy is the one in the right profile, then the active tab, then the most recently viewed. Two copies of the same Google Doc on different doc tabs (`?tab=t.…`) count as duplicates, so mention it if the examples include some.
